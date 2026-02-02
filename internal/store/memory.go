@@ -2,6 +2,7 @@ package store
 
 import (
 	"sync"
+	"time"
 
 	"github.com/shaloong/feed-hub-mcp/internal/model"
 )
@@ -56,6 +57,31 @@ func (s *MemoryStore) UpdateFeed(feed model.Feed) (model.Feed, error) {
 	if _, ok := s.items[feed.ID]; !ok {
 		s.items[feed.ID] = make(map[string]model.FeedItem)
 	}
+
+	return feed, nil
+}
+
+func (s *MemoryStore) UpdateFeedMeta(id string, meta model.FeedMeta) (model.Feed, error) {
+	if id == "" {
+		return model.Feed{}, ErrInvalidID
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	feed, exists := s.feeds[id]
+	if !exists {
+		return model.Feed{}, ErrNotFound
+	}
+
+	if meta.ETag != "" {
+		feed.ETag = meta.ETag
+	}
+	if meta.LastModified != "" {
+		feed.LastModified = meta.LastModified
+	}
+	feed.UpdatedAt = time.Now().UTC()
+	s.feeds[id] = feed
 
 	return feed, nil
 }

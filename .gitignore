@@ -1,0 +1,38 @@
+# Go
+/bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Go workspace
+/vendor/
+/go.work
+/go.work.sum
+
+# IDE/editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Coverage
+coverage.out
+
+# MCP / tooling
+*.trace
+
+# SQLite
+*.db
+*.db-wal
+*.db-shm

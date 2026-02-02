@@ -133,10 +133,10 @@ func deref(value *string) string {
 // Tool inputs/outputs.
 
 type FeedAddInput struct {
-	URL     string   `json:"url" jsonschema:"description=Feed URL (RSS/Atom/JSON)"`
-	Title   *string  `json:"title,omitempty" jsonschema:"description=Optional feed title"`
-	Tags    []string `json:"tags,omitempty" jsonschema:"description=Optional tags"`
-	Enabled *bool    `json:"enabled,omitempty" jsonschema:"description=Whether the feed is enabled"`
+	URL     string   `json:"url" jsonschema:"Feed URL (RSS/Atom/JSON)"`
+	Title   *string  `json:"title,omitempty" jsonschema:"Optional feed title"`
+	Tags    []string `json:"tags,omitempty" jsonschema:"Optional tags"`
+	Enabled *bool    `json:"enabled,omitempty" jsonschema:"Whether the feed is enabled"`
 }
 
 type FeedAddOutput struct {
@@ -144,11 +144,11 @@ type FeedAddOutput struct {
 }
 
 type FeedUpdateInput struct {
-	ID      string   `json:"id" jsonschema:"description=Feed id"`
-	URL     *string  `json:"url,omitempty" jsonschema:"description=Feed URL"`
-	Title   *string  `json:"title,omitempty" jsonschema:"description=Feed title"`
-	Tags    []string `json:"tags,omitempty" jsonschema:"description=Tags"`
-	Enabled *bool    `json:"enabled,omitempty" jsonschema:"description=Whether the feed is enabled"`
+	ID      string   `json:"id" jsonschema:"Feed id"`
+	URL     *string  `json:"url,omitempty" jsonschema:"Feed URL"`
+	Title   *string  `json:"title,omitempty" jsonschema:"Feed title"`
+	Tags    []string `json:"tags,omitempty" jsonschema:"Tags"`
+	Enabled *bool    `json:"enabled,omitempty" jsonschema:"Whether the feed is enabled"`
 }
 
 type FeedUpdateOutput struct {
@@ -156,7 +156,7 @@ type FeedUpdateOutput struct {
 }
 
 type FeedDeleteInput struct {
-	ID string `json:"id" jsonschema:"description=Feed id"`
+	ID string `json:"id" jsonschema:"Feed id"`
 }
 
 type FeedDeleteOutput struct {
@@ -164,7 +164,7 @@ type FeedDeleteOutput struct {
 }
 
 type FeedGetInput struct {
-	ID string `json:"id" jsonschema:"description=Feed id"`
+	ID string `json:"id" jsonschema:"Feed id"`
 }
 
 type FeedGetOutput struct {
@@ -172,8 +172,8 @@ type FeedGetOutput struct {
 }
 
 type FeedListInput struct {
-	Page     int `json:"page,omitempty" jsonschema:"description=Page number"`
-	PageSize int `json:"page_size,omitempty" jsonschema:"description=Page size"`
+	Page     int `json:"page,omitempty" jsonschema:"Page number"`
+	PageSize int `json:"page_size,omitempty" jsonschema:"Page size"`
 }
 
 type FeedListOutput struct {
@@ -182,10 +182,10 @@ type FeedListOutput struct {
 }
 
 type FeedFetchInput struct {
-	ID       string            `json:"id" jsonschema:"description=Feed id"`
-	Refresh  *bool             `json:"refresh,omitempty" jsonschema:"description=Refresh from remote before listing"`
-	Dedup    *bool             `json:"dedup,omitempty" jsonschema:"description=Whether to deduplicate items"`
-	Filter   model.FilterParams `json:"filter,omitempty" jsonschema:"description=Filter parameters"`
-	Page     int               `json:"page,omitempty" jsonschema:"description=Page number"`
-	PageSize int               `json:"page_size,omitempty" jsonschema:"description=Page size"`
+	ID       string             `json:"id" jsonschema:"Feed id"`
+	Refresh  *bool              `json:"refresh,omitempty" jsonschema:"Refresh from remote before listing"`
+	Dedup    *bool              `json:"dedup,omitempty" jsonschema:"Whether to deduplicate items"`
+	Filter   model.FilterParams `json:"filter,omitempty" jsonschema:"Filter parameters"`
+	Page     int                `json:"page,omitempty" jsonschema:"Page number"`
+	PageSize int                `json:"page_size,omitempty" jsonschema:"Page size"`
 }

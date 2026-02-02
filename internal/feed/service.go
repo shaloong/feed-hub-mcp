@@ -1,16 +1,22 @@
 package feed
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha1"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	mrand "math/rand"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mmcdole/gofeed"
@@ -18,9 +24,40 @@ import (
 	"github.com/shaloong/feed-hub-mcp/internal/pagination"
 	"github.com/shaloong/feed-hub-mcp/internal/store"
 	"go.uber.org/zap"
+	"golang.org/x/time/rate"
 )
 
 var ErrFeedDisabled = errors.New("feed disabled")
+
+// Config controls fetch behavior, retries, and rate limits.
+type Config struct {
+	HTTPTimeout     time.Duration
+	UserAgent       string
+	MaxResponseBytes int64
+	RetryMax        int
+	RetryBaseDelay  time.Duration
+	RetryMaxDelay   time.Duration
+	GlobalRPS       float64
+	GlobalBurst     int
+	HostRPS         float64
+	HostBurst       int
+}
+
+// DefaultConfig returns safe defaults for feed fetching.
+func DefaultConfig() Config {
+	return Config{
+		HTTPTimeout:      15 * time.Second,
+		UserAgent:        "FeedHub/0.1",
+		MaxResponseBytes: 10 << 20,
+		RetryMax:         3,
+		RetryBaseDelay:   500 * time.Millisecond,
+		RetryMaxDelay:    5 * time.Second,
+		GlobalRPS:        5,
+		GlobalBurst:      5,
+		HostRPS:          2,
+		HostBurst:        2,
+	}
+}
 
 // Service handles feed CRUD and fetch operations.
 type Service struct {
@@ -28,20 +65,91 @@ type Service struct {
 	parser *gofeed.Parser
 	client *http.Client
 	log    *zap.Logger
+	cfg           Config
+	globalLimiter *rate.Limiter
+	hostLimiters  map[string]*rate.Limiter
+	hostMu        sync.Mutex
 }
 
 // NewService creates a feed service with default HTTP timeouts.
 func NewService(store store.FeedStore, log *zap.Logger) *Service {
-	client := &http.Client{Timeout: 15 * time.Second}
+	return NewServiceWithConfig(store, log, DefaultConfig())
+}
+
+// NewServiceWithConfig creates a feed service with custom configuration.
+func NewServiceWithConfig(store store.FeedStore, log *zap.Logger, cfg Config) *Service {
+	cfg = cfg.withDefaults()
+	if log == nil {
+		log = zap.NewNop()
+	}
+
+	transport := &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout: 5 * time.Second,
+		ResponseHeaderTimeout: 10 * time.Second,
+		IdleConnTimeout:     90 * time.Second,
+		MaxIdleConns:        100,
+		MaxIdleConnsPerHost: 10,
+	}
+
+	client := &http.Client{
+		Timeout:   cfg.HTTPTimeout,
+		Transport: transport,
+	}
+
 	parser := gofeed.NewParser()
 	parser.Client = client
 
-	return &Service{
-		store:  store,
-		parser: parser,
-		client: client,
-		log:    log,
+	service := &Service{
+		store:       store,
+		parser:      parser,
+		client:      client,
+		log:         log,
+		cfg:         cfg,
+		hostLimiters: make(map[string]*rate.Limiter),
 	}
+
+	if cfg.GlobalRPS > 0 {
+		service.globalLimiter = rate.NewLimiter(rate.Limit(cfg.GlobalRPS), cfg.GlobalBurst)
+	}
+
+	return service
+}
+
+func (cfg Config) withDefaults() Config {
+	def := DefaultConfig()
+	if cfg.HTTPTimeout == 0 {
+		cfg.HTTPTimeout = def.HTTPTimeout
+	}
+	if cfg.UserAgent == "" {
+		cfg.UserAgent = def.UserAgent
+	}
+	if cfg.MaxResponseBytes == 0 {
+		cfg.MaxResponseBytes = def.MaxResponseBytes
+	}
+	if cfg.RetryMax == 0 {
+		cfg.RetryMax = def.RetryMax
+	}
+	if cfg.RetryBaseDelay == 0 {
+		cfg.RetryBaseDelay = def.RetryBaseDelay
+	}
+	if cfg.RetryMaxDelay == 0 {
+		cfg.RetryMaxDelay = def.RetryMaxDelay
+	}
+	if cfg.GlobalRPS == 0 {
+		cfg.GlobalRPS = def.GlobalRPS
+	}
+	if cfg.GlobalBurst == 0 {
+		cfg.GlobalBurst = def.GlobalBurst
+	}
+	if cfg.HostRPS == 0 {
+		cfg.HostRPS = def.HostRPS
+	}
+	if cfg.HostBurst == 0 {
+		cfg.HostBurst = def.HostBurst
+	}
+	return cfg
 }
 
 // AddFeed registers a new feed.
@@ -206,9 +314,20 @@ func (s *Service) FetchFeed(ctx context.Context, id string, opts FetchOptions) (
 }
 
 func (s *Service) fetchAndStore(ctx context.Context, feed model.Feed) (int, int, error) {
-	parsed, err := s.fetchURL(ctx, feed.URL)
+	parsed, meta, notModified, err := s.fetchURL(ctx, feed)
 	if err != nil {
 		return 0, 0, err
+	}
+
+	if meta.ETag != "" || meta.LastModified != "" {
+		if _, err := s.store.UpdateFeedMeta(feed.ID, meta); err != nil {
+			return 0, 0, err
+		}
+	}
+
+	if notModified {
+		s.log.Info("feed not modified", zap.String("id", feed.ID))
+		return 0, 0, nil
 	}
 
 	items := make([]model.FeedItem, 0, len(parsed.Items))
@@ -230,28 +349,231 @@ func (s *Service) fetchAndStore(ctx context.Context, feed model.Feed) (int, int,
 	return len(items), added, nil
 }
 
-func (s *Service) fetchURL(ctx context.Context, feedURL string) (*gofeed.Feed, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
+func (s *Service) fetchURL(ctx context.Context, feed model.Feed) (*gofeed.Feed, model.FeedMeta, bool, error) {
+	response, err := s.doRequestWithRetry(ctx, feed.URL, feed.ETag, feed.LastModified)
 	if err != nil {
-		return nil, fmt.Errorf("build request: %w", err)
-	}
-
-	response, err := s.client.Do(request)
-	if err != nil {
-		return nil, fmt.Errorf("fetch feed: %w", err)
+		return nil, model.FeedMeta{}, false, err
 	}
 	defer response.Body.Close()
 
+	meta := model.FeedMeta{
+		ETag:         strings.TrimSpace(response.Header.Get("ETag")),
+		LastModified: strings.TrimSpace(response.Header.Get("Last-Modified")),
+	}
+
+	if response.StatusCode == http.StatusNotModified {
+		return nil, meta, true, nil
+	}
+
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("feed responded with status %d", response.StatusCode)
+		return nil, meta, false, fmt.Errorf("feed responded with status %d", response.StatusCode)
 	}
 
-	parsed, err := s.parser.Parse(response.Body)
+	payload, err := readWithLimit(response.Body, s.cfg.MaxResponseBytes)
 	if err != nil {
-		return nil, fmt.Errorf("parse feed: %w", err)
+		return nil, meta, false, err
 	}
 
-	return parsed, nil
+	parsed, err := s.parser.Parse(bytes.NewReader(payload))
+	if err != nil {
+		return nil, meta, false, fmt.Errorf("parse feed: %w", err)
+	}
+
+	return parsed, meta, false, nil
+}
+
+func (s *Service) doRequestWithRetry(ctx context.Context, feedURL, etag, lastModified string) (*http.Response, error) {
+	attempts := s.cfg.RetryMax
+	if attempts < 1 {
+		attempts = 1
+	}
+
+	for attempt := 1; attempt <= attempts; attempt++ {
+		if err := s.waitLimiters(ctx, feedURL); err != nil {
+			return nil, err
+		}
+
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
+		if err != nil {
+			return nil, fmt.Errorf("build request: %w", err)
+		}
+		if s.cfg.UserAgent != "" {
+			request.Header.Set("User-Agent", s.cfg.UserAgent)
+		}
+		if etag != "" {
+			request.Header.Set("If-None-Match", etag)
+		}
+		if lastModified != "" {
+			request.Header.Set("If-Modified-Since", lastModified)
+		}
+
+		response, err := s.client.Do(request)
+		if !shouldRetry(err, response) || attempt == attempts {
+			if err != nil {
+				return nil, fmt.Errorf("fetch feed: %w", err)
+			}
+			return response, nil
+		}
+
+		if response != nil && response.Body != nil {
+			_ = response.Body.Close()
+		}
+
+		delay := s.retryDelay(response, attempt)
+		if err := sleepWithContext(ctx, delay); err != nil {
+			return nil, err
+		}
+	}
+
+	return nil, errors.New("exhausted retries")
+}
+
+func (s *Service) waitLimiters(ctx context.Context, feedURL string) error {
+	if s.globalLimiter != nil {
+		if err := s.globalLimiter.Wait(ctx); err != nil {
+			return err
+		}
+	}
+
+	parsed, err := url.Parse(feedURL)
+	if err != nil {
+		return nil
+	}
+	host := parsed.Hostname()
+	if host == "" {
+		return nil
+	}
+
+	limiter := s.hostLimiter(host)
+	if limiter == nil {
+		return nil
+	}
+
+	return limiter.Wait(ctx)
+}
+
+func (s *Service) hostLimiter(host string) *rate.Limiter {
+	if s.cfg.HostRPS <= 0 {
+		return nil
+	}
+
+	s.hostMu.Lock()
+	defer s.hostMu.Unlock()
+
+	limiter, ok := s.hostLimiters[host]
+	if !ok {
+		limiter = rate.NewLimiter(rate.Limit(s.cfg.HostRPS), s.cfg.HostBurst)
+		s.hostLimiters[host] = limiter
+	}
+	return limiter
+}
+
+func (s *Service) retryDelay(response *http.Response, attempt int) time.Duration {
+	if response != nil {
+		if retryAfter := parseRetryAfter(response.Header.Get("Retry-After")); retryAfter > 0 {
+			if s.cfg.RetryMaxDelay > 0 && retryAfter > s.cfg.RetryMaxDelay {
+				return s.cfg.RetryMaxDelay
+			}
+			return retryAfter
+		}
+	}
+
+	base := s.cfg.RetryBaseDelay
+	if base <= 0 {
+		base = 500 * time.Millisecond
+	}
+	maxDelay := s.cfg.RetryMaxDelay
+	if maxDelay <= 0 {
+		maxDelay = 5 * time.Second
+	}
+
+	delay := base * time.Duration(1<<uint(attempt-1))
+	if delay > maxDelay {
+		delay = maxDelay
+	}
+
+	jitter := time.Duration(mrand.Int63n(int64(delay/2 + 1)))
+	return delay/2 + jitter
+}
+
+func parseRetryAfter(value string) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0
+	}
+
+	if seconds, err := strconv.Atoi(value); err == nil {
+		if seconds <= 0 {
+			return 0
+		}
+		return time.Duration(seconds) * time.Second
+	}
+
+	if parsed, err := http.ParseTime(value); err == nil {
+		delay := time.Until(parsed)
+		if delay < 0 {
+			return 0
+		}
+		return delay
+	}
+
+	return 0
+}
+
+func shouldRetry(err error, response *http.Response) bool {
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return false
+		}
+		var netErr net.Error
+		if errors.As(err, &netErr) {
+			return netErr.Timeout() || netErr.Temporary()
+		}
+		return true
+	}
+	if response == nil {
+		return true
+	}
+	status := response.StatusCode
+	if status == http.StatusTooManyRequests || status == http.StatusRequestTimeout {
+		return true
+	}
+	if status >= http.StatusInternalServerError && status <= http.StatusGatewayTimeout {
+		return true
+	}
+	return false
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func readWithLimit(reader io.Reader, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		return io.ReadAll(reader)
+	}
+
+	limited := io.LimitReader(reader, maxBytes+1)
+	payload, err := io.ReadAll(limited)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(payload)) > maxBytes {
+		return nil, fmt.Errorf("response exceeds max size of %d bytes", maxBytes)
+	}
+
+	return payload, nil
 }
 
 func sortItems(items []model.FeedItem) []model.FeedItem {

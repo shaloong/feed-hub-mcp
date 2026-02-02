@@ -9,6 +9,8 @@ type Feed struct {
 	Title     string    `json:"title"`
 	Tags      []string  `json:"tags"`
 	Enabled   bool      `json:"enabled"`
+	ETag      string    `json:"etag"`
+	LastModified string `json:"last_modified"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -30,9 +32,9 @@ type FeedItem struct {
 
 // FilterParams defines filtering rules for items.
 type FilterParams struct {
-	Keywords []string `json:"keywords,omitempty" jsonschema:"description=Case-insensitive keywords to match against title/summary/content"`
-	Regex    string   `json:"regex,omitempty" jsonschema:"description=Regular expression to match against title/summary/content"`
-	MatchAll bool     `json:"match_all,omitempty" jsonschema:"description=If true, require all keywords and regex to match"`
+	Keywords []string `json:"keywords,omitempty" jsonschema:"Case-insensitive keywords to match against title/summary/content"`
+	Regex    string   `json:"regex,omitempty" jsonschema:"Regular expression to match against title/summary/content"`
+	MatchAll bool     `json:"match_all,omitempty" jsonschema:"If true, require all keywords and regex to match"`
 }
 
 // Pagination contains paging information.
@@ -49,6 +51,12 @@ type FetchStats struct {
 	Added   int `json:"added"`
 	Total   int `json:"total"`
 	Returned int `json:"returned"`
+}
+
+// FeedMeta holds HTTP cache metadata for a feed.
+type FeedMeta struct {
+	ETag         string `json:"etag"`
+	LastModified string `json:"last_modified"`
 }
 
 // FeedFetchResult is returned by a fetch/list operation.

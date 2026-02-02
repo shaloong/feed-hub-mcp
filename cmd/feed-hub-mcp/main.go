@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/shaloong/feed-hub-mcp/internal/feed"
@@ -20,7 +21,20 @@ func main() {
 		_ = logger.Sync()
 	}()
 
-	service := feed.NewService(store.NewMemoryStore(), logger)
+	dbPath := os.Getenv("FEED_HUB_DB")
+	if dbPath == "" {
+		dbPath = "feed-hub.db"
+	}
+
+	storeBackend, err := store.NewSQLiteStore(dbPath, logger)
+	if err != nil {
+		logger.Fatal("failed to init sqlite store", zap.Error(err))
+	}
+	defer func() {
+		_ = storeBackend.Close()
+	}()
+
+	service := feed.NewService(storeBackend, logger)
 
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:    "feed-hub-mcp",
