@@ -31,16 +31,16 @@ var ErrFeedDisabled = errors.New("feed disabled")
 
 // Config controls fetch behavior, retries, and rate limits.
 type Config struct {
-	HTTPTimeout     time.Duration
-	UserAgent       string
+	HTTPTimeout      time.Duration
+	UserAgent        string
 	MaxResponseBytes int64
-	RetryMax        int
-	RetryBaseDelay  time.Duration
-	RetryMaxDelay   time.Duration
-	GlobalRPS       float64
-	GlobalBurst     int
-	HostRPS         float64
-	HostBurst       int
+	RetryMax         int
+	RetryBaseDelay   time.Duration
+	RetryMaxDelay    time.Duration
+	GlobalRPS        float64
+	GlobalBurst      int
+	HostRPS          float64
+	HostBurst        int
 }
 
 // DefaultConfig returns safe defaults for feed fetching.
@@ -61,10 +61,10 @@ func DefaultConfig() Config {
 
 // Service handles feed CRUD and fetch operations.
 type Service struct {
-	store  store.FeedStore
-	parser *gofeed.Parser
-	client *http.Client
-	log    *zap.Logger
+	store         store.FeedStore
+	parser        *gofeed.Parser
+	client        *http.Client
+	log           *zap.Logger
 	cfg           Config
 	globalLimiter *rate.Limiter
 	hostLimiters  map[string]*rate.Limiter
@@ -84,13 +84,13 @@ func NewServiceWithConfig(store store.FeedStore, log *zap.Logger, cfg Config) *S
 	}
 
 	transport := &http.Transport{
-		Proxy:               http.ProxyFromEnvironment,
-		DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		TLSHandshakeTimeout: 5 * time.Second,
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   5 * time.Second,
 		ResponseHeaderTimeout: 10 * time.Second,
-		IdleConnTimeout:     90 * time.Second,
-		MaxIdleConns:        100,
-		MaxIdleConnsPerHost: 10,
+		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   10,
 	}
 
 	client := &http.Client{
@@ -102,11 +102,11 @@ func NewServiceWithConfig(store store.FeedStore, log *zap.Logger, cfg Config) *S
 	parser.Client = client
 
 	service := &Service{
-		store:       store,
-		parser:      parser,
-		client:      client,
-		log:         log,
-		cfg:         cfg,
+		store:        store,
+		parser:       parser,
+		client:       client,
+		log:          log,
+		cfg:          cfg,
 		hostLimiters: make(map[string]*rate.Limiter),
 	}
 
@@ -234,19 +234,10 @@ func (s *Service) GetFeed(ctx context.Context, id string) (model.Feed, error) {
 	return s.store.GetFeed(id)
 }
 
-// ListFeeds returns all feeds, sorted by creation time desc.
+// ListFeeds returns paginated feeds by delegating to the store implementation.
+// This now relies on the store providing DB-side pagination.
 func (s *Service) ListFeeds(ctx context.Context, page, pageSize int) ([]model.Feed, model.Pagination, error) {
-	feeds, err := s.store.ListFeeds()
-	if err != nil {
-		return nil, model.Pagination{}, err
-	}
-
-	sort.Slice(feeds, func(i, j int) bool {
-		return feeds[i].CreatedAt.After(feeds[j].CreatedAt)
-	})
-
-	paged, meta := pagination.Apply(feeds, page, pageSize)
-	return paged, meta, nil
+	return s.store.ListFeeds(page, pageSize)
 }
 
 // FetchOptions controls a fetch/list operation.
@@ -437,7 +428,7 @@ func (s *Service) waitLimiters(ctx context.Context, feedURL string) error {
 
 	parsed, err := url.Parse(feedURL)
 	if err != nil {
-		return nil
+		return fmt.Errorf("parse feed url %q: %w", feedURL, err)
 	}
 	host := parsed.Hostname()
 	if host == "" {

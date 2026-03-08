@@ -1,6 +1,7 @@
 package store
 
 import (
+	"sort"
 	"sync"
 	"time"
 
@@ -127,6 +128,10 @@ func (s *MemoryStore) ListFeeds() ([]model.Feed, error) {
 	for _, feed := range s.feeds {
 		feeds = append(feeds, feed)
 	}
+
+	sort.Slice(feeds, func(i, j int) bool {
+		return feeds[i].CreatedAt.After(feeds[j].CreatedAt)
+	})
 
 	return feeds, nil
 }

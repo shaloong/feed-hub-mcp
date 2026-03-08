@@ -18,8 +18,8 @@ const (
 
 // SQLiteStore is a SQLite-backed implementation of FeedStore.
 type SQLiteStore struct {
-	db  *sql.DB
-	log *zap.Logger
+	db   *sql.DB
+	log  *zap.Logger
 	path string
 }
 
@@ -223,10 +223,29 @@ func (s *SQLiteStore) GetFeed(id string) (model.Feed, error) {
 	return scanFeed(row)
 }
 
-func (s *SQLiteStore) ListFeeds() ([]model.Feed, error) {
-	rows, err := s.db.Query(`SELECT id, url, title, tags, enabled, etag, last_modified, created_at, updated_at FROM feeds ORDER BY created_at DESC;`)
+// ListFeeds returns a paginated list of feeds using SQL LIMIT/OFFSET and a COUNT.
+func (s *SQLiteStore) ListFeeds(page, pageSize int) ([]model.Feed, model.Pagination, error) {
+	// Normalize pagination similar to pagination.Normalize to keep behavior consistent.
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+
+	// Count total
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(1) FROM feeds;`).Scan(&total); err != nil {
+		return nil, model.Pagination{}, err
+	}
+
+	offset := (page - 1) * pageSize
+	rows, err := s.db.Query(`SELECT id, url, title, tags, enabled, etag, last_modified, created_at, updated_at FROM feeds ORDER BY created_at DESC LIMIT ? OFFSET ?;`, pageSize, offset)
 	if err != nil {
-		return nil, err
+		return nil, model.Pagination{}, err
 	}
 	defer rows.Close()
 
@@ -234,15 +253,26 @@ func (s *SQLiteStore) ListFeeds() ([]model.Feed, error) {
 	for rows.Next() {
 		feed, err := scanFeed(rows)
 		if err != nil {
-			return nil, err
+			return nil, model.Pagination{}, err
 		}
 		feeds = append(feeds, feed)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, model.Pagination{}, err
 	}
 
-	return feeds, nil
+	// calculate total pages
+	totalPages := total / pageSize
+	if total%pageSize != 0 {
+		totalPages++
+	}
+
+	return feeds, model.Pagination{
+		Page:       page,
+		PageSize:   pageSize,
+		Total:      total,
+		TotalPages: totalPages,
+	}, nil
 }
 
 func (s *SQLiteStore) UpsertItems(feedID string, items []model.FeedItem) (int, error) {
