@@ -41,6 +41,8 @@ type Config struct {
 	GlobalBurst      int
 	HostRPS          float64
 	HostBurst        int
+	HostLimiterTTL   time.Duration
+	MaxHostLimiters  int
 }
 
 // DefaultConfig returns safe defaults for feed fetching.
@@ -56,6 +58,8 @@ func DefaultConfig() Config {
 		GlobalBurst:      5,
 		HostRPS:          2,
 		HostBurst:        2,
+		HostLimiterTTL:   30 * time.Minute,
+		MaxHostLimiters:  1024,
 	}
 }
 
@@ -67,8 +71,14 @@ type Service struct {
 	log           *zap.Logger
 	cfg           Config
 	globalLimiter *rate.Limiter
-	hostLimiters  map[string]*rate.Limiter
+	hostLimiters  map[string]hostLimiterEntry
 	hostMu        sync.Mutex
+	lastSweep     time.Time
+}
+
+type hostLimiterEntry struct {
+	limiter  *rate.Limiter
+	lastSeen time.Time
 }
 
 // NewService creates a feed service with default HTTP timeouts.
@@ -107,7 +117,7 @@ func NewServiceWithConfig(store store.FeedStore, log *zap.Logger, cfg Config) *S
 		client:       client,
 		log:          log,
 		cfg:          cfg,
-		hostLimiters: make(map[string]*rate.Limiter),
+		hostLimiters: make(map[string]hostLimiterEntry),
 	}
 
 	if cfg.GlobalRPS > 0 {
@@ -148,6 +158,12 @@ func (cfg Config) withDefaults() Config {
 	}
 	if cfg.HostBurst == 0 {
 		cfg.HostBurst = def.HostBurst
+	}
+	if cfg.HostLimiterTTL == 0 {
+		cfg.HostLimiterTTL = def.HostLimiterTTL
+	}
+	if cfg.MaxHostLimiters == 0 {
+		cfg.MaxHostLimiters = def.MaxHostLimiters
 	}
 	return cfg
 }
@@ -275,6 +291,22 @@ func (s *Service) FetchFeed(ctx context.Context, id string, opts FetchOptions) (
 		}
 		stats.Fetched = fetched
 		stats.Added = added
+	}
+
+	if canUseStoreQuery(opts) {
+		paged, meta, err := s.store.QueryItems(feed.ID, opts.Page, opts.PageSize, opts.Filter)
+		if err != nil {
+			return model.FeedFetchResult{}, err
+		}
+		stats.Total = meta.Total
+		stats.Returned = len(paged)
+
+		return model.FeedFetchResult{
+			Feed:       feed,
+			Items:      paged,
+			Pagination: meta,
+			Stats:      stats,
+		}, nil
 	}
 
 	items, err := s.store.ListItems(feed.ID)
@@ -448,15 +480,65 @@ func (s *Service) hostLimiter(host string) *rate.Limiter {
 		return nil
 	}
 
+	now := time.Now()
 	s.hostMu.Lock()
 	defer s.hostMu.Unlock()
+	s.sweepHostLimiters(now)
 
-	limiter, ok := s.hostLimiters[host]
+	entry, ok := s.hostLimiters[host]
 	if !ok {
-		limiter = rate.NewLimiter(rate.Limit(s.cfg.HostRPS), s.cfg.HostBurst)
-		s.hostLimiters[host] = limiter
+		if s.cfg.MaxHostLimiters > 0 && len(s.hostLimiters) >= s.cfg.MaxHostLimiters {
+			s.evictOldestHostLimiter()
+		}
+		entry = hostLimiterEntry{
+			limiter:  rate.NewLimiter(rate.Limit(s.cfg.HostRPS), s.cfg.HostBurst),
+			lastSeen: now,
+		}
+		s.hostLimiters[host] = entry
+		return entry.limiter
 	}
-	return limiter
+
+	entry.lastSeen = now
+	s.hostLimiters[host] = entry
+	return entry.limiter
+}
+
+func (s *Service) sweepHostLimiters(now time.Time) {
+	if s.cfg.HostLimiterTTL <= 0 {
+		return
+	}
+	if !s.lastSweep.IsZero() && now.Sub(s.lastSweep) < s.cfg.HostLimiterTTL/2 {
+		return
+	}
+	cutoff := now.Add(-s.cfg.HostLimiterTTL)
+	for host, entry := range s.hostLimiters {
+		if entry.lastSeen.Before(cutoff) {
+			delete(s.hostLimiters, host)
+		}
+	}
+	s.lastSweep = now
+}
+
+func (s *Service) evictOldestHostLimiter() {
+	var (
+		oldestHost string
+		oldest     time.Time
+	)
+
+	for host, entry := range s.hostLimiters {
+		if oldestHost == "" || entry.lastSeen.Before(oldest) {
+			oldestHost = host
+			oldest = entry.lastSeen
+		}
+	}
+
+	if oldestHost != "" {
+		delete(s.hostLimiters, oldestHost)
+	}
+}
+
+func canUseStoreQuery(opts FetchOptions) bool {
+	return !opts.Dedup && strings.TrimSpace(opts.Filter.Regex) == ""
 }
 
 func (s *Service) retryDelay(response *http.Response, attempt int) time.Duration {
