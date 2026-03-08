@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/shaloong/feed-hub-mcp/internal/model"
@@ -366,6 +367,95 @@ func (s *SQLiteStore) ListItems(feedID string) ([]model.FeedItem, error) {
 	}
 	defer rows.Close()
 
+	items, err := scanItemsRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	return items, nil
+}
+
+func (s *SQLiteStore) QueryItems(feedID string, page, pageSize int, filter model.FilterParams) ([]model.FeedItem, model.Pagination, error) {
+	if feedID == "" {
+		return nil, model.Pagination{}, ErrInvalidID
+	}
+
+	if _, err := s.GetFeed(feedID); err != nil {
+		return nil, model.Pagination{}, err
+	}
+
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+
+	where := "feed_id = ?"
+	args := []any{feedID}
+
+	keywords := make([]string, 0, len(filter.Keywords))
+	for _, kw := range filter.Keywords {
+		normalized := strings.ToLower(strings.TrimSpace(kw))
+		if normalized != "" {
+			keywords = append(keywords, normalized)
+		}
+	}
+
+	if len(keywords) > 0 {
+		joiner := " OR "
+		if filter.MatchAll {
+			joiner = " AND "
+		}
+
+		parts := make([]string, 0, len(keywords))
+		for _, kw := range keywords {
+			parts = append(parts, "LOWER(COALESCE(title,'' ) || ' ' || COALESCE(summary,'' ) || ' ' || COALESCE(content,'' ) || ' ' || COALESCE(link,'' )) LIKE ?")
+			args = append(args, "%"+kw+"%")
+		}
+
+		where += " AND (" + strings.Join(parts, joiner) + ")"
+	}
+
+	countQuery := "SELECT COUNT(1) FROM items WHERE " + where + ";"
+	var total int
+	if err := s.db.QueryRow(countQuery, args...).Scan(&total); err != nil {
+		return nil, model.Pagination{}, err
+	}
+
+	offset := (page - 1) * pageSize
+	selectQuery := "SELECT item_id, feed_id, title, link, summary, content, published_at, updated_at, guid, authors, categories FROM items WHERE " + where + " ORDER BY published_at DESC, updated_at DESC, title ASC LIMIT ? OFFSET ?;"
+	selectArgs := append(append([]any{}, args...), pageSize, offset)
+
+	rows, err := s.db.Query(selectQuery, selectArgs...)
+	if err != nil {
+		return nil, model.Pagination{}, err
+	}
+	defer rows.Close()
+
+	items, err := scanItemsRows(rows)
+	if err != nil {
+		return nil, model.Pagination{}, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, model.Pagination{}, err
+	}
+
+	totalPages := total / pageSize
+	if total%pageSize != 0 {
+		totalPages++
+	}
+
+	return items, model.Pagination{Page: page, PageSize: pageSize, Total: total, TotalPages: totalPages}, nil
+}
+
+func scanItemsRows(rows *sql.Rows) ([]model.FeedItem, error) {
 	items := []model.FeedItem{}
 	for rows.Next() {
 		var (
@@ -398,9 +488,6 @@ func (s *SQLiteStore) ListItems(feedID string) ([]model.FeedItem, error) {
 		item.Categories = unmarshalJSONSlice(categories)
 
 		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 
 	return items, nil

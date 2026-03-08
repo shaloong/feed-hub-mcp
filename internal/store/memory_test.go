@@ -28,9 +28,12 @@ func TestMemoryStoreCRUD(t *testing.T) {
 		t.Fatalf("update feed: %v", err)
 	}
 
-	feeds, err := store.ListFeeds()
+	feeds, meta, err := store.ListFeeds(1, 20)
 	if err != nil || len(feeds) != 1 {
 		t.Fatalf("list feeds: %v", err)
+	}
+	if meta.Total != 1 || meta.TotalPages != 1 {
+		t.Fatalf("unexpected pagination: %+v", meta)
 	}
 
 	items := []model.FeedItem{{ID: "i1", FeedID: feed.ID, Title: "Item"}}
@@ -41,6 +44,14 @@ func TestMemoryStoreCRUD(t *testing.T) {
 	stored, err := store.ListItems(feed.ID)
 	if err != nil || len(stored) != 1 {
 		t.Fatalf("list items: %v", err)
+	}
+
+	queried, qMeta, err := store.QueryItems(feed.ID, 1, 10, model.FilterParams{Keywords: []string{"item"}})
+	if err != nil || len(queried) != 1 {
+		t.Fatalf("query items: %v", err)
+	}
+	if qMeta.Total != 1 {
+		t.Fatalf("unexpected query pagination: %+v", qMeta)
 	}
 
 	if err := store.DeleteFeed(feed.ID); err != nil {

@@ -21,9 +21,11 @@ type FeedStore interface {
 	UpdateFeedMeta(id string, meta model.FeedMeta) (model.Feed, error)
 	DeleteFeed(id string) error
 	GetFeed(id string) (model.Feed, error)
-	// ListFeeds now returns a paginated result. This is a breaking change
-	// but provides DB-side pagination for scalability.
+	// ListFeeds returns paginated feeds.
 	ListFeeds(page, pageSize int) ([]model.Feed, model.Pagination, error)
 	UpsertItems(feedID string, items []model.FeedItem) (int, error)
 	ListItems(feedID string) ([]model.FeedItem, error)
+	// QueryItems returns paged feed items and total count using optional keyword filtering.
+	// Regex filtering and dedup are handled at service layer when requested.
+	QueryItems(feedID string, page, pageSize int, filter model.FilterParams) ([]model.FeedItem, model.Pagination, error)
 }
