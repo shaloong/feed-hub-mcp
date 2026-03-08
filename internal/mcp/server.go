@@ -16,16 +16,7 @@ func RegisterTools(server *mcp.Server, svc *feed.Service, log *zap.Logger) {
 		Name:        "feed_add",
 		Description: "Add a new RSS/Atom/JSON feed subscription",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input FeedAddInput) (*mcp.CallToolResult, FeedAddOutput, error) {
-		enabled := true
-		if input.Enabled != nil {
-			enabled = *input.Enabled
-		}
-		created, err := svc.AddFeed(ctx, model.Feed{
-			URL:     strings.TrimSpace(input.URL),
-			Title:   strings.TrimSpace(deref(input.Title)),
-			Tags:    input.Tags,
-			Enabled: enabled,
-		})
+		created, err := svc.AddFeed(ctx, buildAddFeed(input))
 		if err != nil {
 			return nil, FeedAddOutput{}, err
 		}
@@ -37,23 +28,8 @@ func RegisterTools(server *mcp.Server, svc *feed.Service, log *zap.Logger) {
 		Name:        "feed_update",
 		Description: "Update an existing feed subscription",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input FeedUpdateInput) (*mcp.CallToolResult, FeedUpdateOutput, error) {
-		update := feed.FeedUpdate{}
-		if input.URL != nil {
-			url := strings.TrimSpace(*input.URL)
-			update.URL = &url
-		}
-		if input.Title != nil {
-			title := strings.TrimSpace(*input.Title)
-			update.Title = &title
-		}
-		if input.Tags != nil {
-			update.Tags = input.Tags
-		}
-		if input.Enabled != nil {
-			update.Enabled = input.Enabled
-		}
-
-		updated, err := svc.UpdateFeed(ctx, strings.TrimSpace(input.ID), update)
+		id, update := buildFeedUpdate(input)
+		updated, err := svc.UpdateFeed(ctx, id, update)
 		if err != nil {
 			return nil, FeedUpdateOutput{}, err
 		}
@@ -97,22 +73,8 @@ func RegisterTools(server *mcp.Server, svc *feed.Service, log *zap.Logger) {
 		Name:        "feed_fetch",
 		Description: "Fetch feed items, optionally refresh, then filter/deduplicate/paginate",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input FeedFetchInput) (*mcp.CallToolResult, model.FeedFetchResult, error) {
-		refresh := true
-		if input.Refresh != nil {
-			refresh = *input.Refresh
-		}
-		dedup := true
-		if input.Dedup != nil {
-			dedup = *input.Dedup
-		}
-
-		result, err := svc.FetchFeed(ctx, strings.TrimSpace(input.ID), feed.FetchOptions{
-			Refresh:  refresh,
-			Dedup:    dedup,
-			Filter:   input.Filter,
-			Page:     input.Page,
-			PageSize: input.PageSize,
-		})
+		id, opts := buildFetchOptions(input)
+		result, err := svc.FetchFeed(ctx, id, opts)
 		if err != nil {
 			return nil, model.FeedFetchResult{}, err
 		}
@@ -126,6 +88,52 @@ func RegisterTools(server *mcp.Server, svc *feed.Service, log *zap.Logger) {
 func deref(value *string) string {
 	if value == nil {
 		return ""
+	}
+	return *value
+}
+
+func buildAddFeed(input FeedAddInput) model.Feed {
+	return model.Feed{
+		URL:     strings.TrimSpace(input.URL),
+		Title:   strings.TrimSpace(deref(input.Title)),
+		Tags:    input.Tags,
+		Enabled: defaultTrue(input.Enabled),
+	}
+}
+
+func buildFeedUpdate(input FeedUpdateInput) (string, feed.FeedUpdate) {
+	update := feed.FeedUpdate{}
+	if input.URL != nil {
+		url := strings.TrimSpace(*input.URL)
+		update.URL = &url
+	}
+	if input.Title != nil {
+		title := strings.TrimSpace(*input.Title)
+		update.Title = &title
+	}
+	if input.Tags != nil {
+		update.Tags = input.Tags
+	}
+	if input.Enabled != nil {
+		update.Enabled = input.Enabled
+	}
+
+	return strings.TrimSpace(input.ID), update
+}
+
+func buildFetchOptions(input FeedFetchInput) (string, feed.FetchOptions) {
+	return strings.TrimSpace(input.ID), feed.FetchOptions{
+		Refresh:  defaultTrue(input.Refresh),
+		Dedup:    defaultTrue(input.Dedup),
+		Filter:   input.Filter,
+		Page:     input.Page,
+		PageSize: input.PageSize,
+	}
+}
+
+func defaultTrue(value *bool) bool {
+	if value == nil {
+		return true
 	}
 	return *value
 }
@@ -177,7 +185,7 @@ type FeedListInput struct {
 }
 
 type FeedListOutput struct {
-	Feeds      []model.Feed   `json:"feeds"`
+	Feeds      []model.Feed     `json:"feeds"`
 	Pagination model.Pagination `json:"pagination"`
 }
 
