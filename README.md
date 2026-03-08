@@ -1,4 +1,4 @@
-# Feed Hub MCP Server
+# Feed Hub MCP
 
 Feed Hub is an MCP (Model Context Protocol) server for aggregating RSS/Atom/JSON feeds. It provides MCP tools to manage feed subscriptions and fetch items with filtering, deduplication, and pagination.
 
@@ -16,20 +16,23 @@ Feed Hub is an MCP (Model Context Protocol) server for aggregating RSS/Atom/JSON
 
 ## Run
 
-```bash
+Run the MCP server (stdio transport) from the repository root:
+
+```powershell
 go run ./cmd/feed-hub-mcp
 ```
 
-The server runs over stdio as an MCP server.
+The server runs over stdio as an MCP server. Use your preferred MCP client or the `go-sdk` to communicate with the server tools.
 
-## Storage
+## Configuration
 
-By default, data is stored locally in `feed-hub.db` (SQLite) in the working directory.
+- `FEED_HUB_DB`: path to SQLite DB file. Defaults to `feed-hub.db` in the working directory if not set.
+- `LOG_LEVEL`: zap log level (e.g. `debug`, `info`, `warn`, `error`). Example: `LOG_LEVEL=debug`.
 
-Override the path with:
+Example using PowerShell to run with a custom DB and debug logging:
 
-```
-FEED_HUB_DB=C:\path\to\feed-hub.db
+```powershell
+$env:FEED_HUB_DB = 'C:\path\to\feed-hub.db'; $env:LOG_LEVEL = 'debug'; go run ./cmd/feed-hub-mcp
 ```
 
 ## MCP Tools
@@ -50,10 +53,6 @@ FEED_HUB_DB=C:\path\to\feed-hub.db
 ```json
 {"tool":"feed_fetch","input":{"id":"<feed-id>","refresh":true,"dedup":true,"page":1,"page_size":20}}
 ```
-
-## Configuration
-
-- `LOG_LEVEL`: zap log level (e.g. `debug`, `info`, `warn`, `error`)
 
 ## Notes
 
