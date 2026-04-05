@@ -1,78 +1,140 @@
 # Feed Hub MCP
 
-Feed Hub is an MCP (Model Context Protocol) server for aggregating RSS/Atom/JSON feeds. It provides MCP tools to manage feed subscriptions and fetch items with filtering, deduplication, and pagination.
+An MCP server for aggregating RSS/Atom/JSON feeds. Provides tools to manage feed subscriptions and fetch items with filtering, deduplication, and pagination.
 
 ## Features
 
-- Feed CRUD: add/update/delete/list/get feed sources
-- Fetch + parse RSS/Atom/JSON feeds via `gofeed`
-- Keyword/regex filtering, deduplication, pagination
-- Structured logging with `zap`
-- SQLite storage (local file, portable)
+- **Feed Management** — Add, update, delete, list, and fetch feeds
+- **Multi-format Parsing** — RSS, Atom, and JSON feeds via `gofeed`
+- **Filtering & Deduplication** — Keyword/regex filtering, automatic deduplication
+- **Pagination** — Cursor-based pagination for large result sets
+- **Rate Limiting** — Global and per-host request throttling
+- **Retry Logic** — Configurable retry with exponential backoff
+- **Clean Shutdown** — Signal-aware (`SIGINT`/`SIGTERM`) termination
 
 ## Requirements
 
 - Go 1.24+
 
-## Run
-
-Run the MCP server (stdio transport) from the repository root:
+## Quick Start
 
 ```powershell
+# Run the MCP server (stdio transport)
+go run ./cmd/feed-hub-mcp
+
+# With custom DB and debug logging
+$env:FEED_HUB_DB = 'feed-hub.db'
+$env:LOG_LEVEL = 'debug'
 go run ./cmd/feed-hub-mcp
 ```
 
-The server runs over stdio as an MCP server. Use your preferred MCP client or the `go-sdk` to communicate with the server tools.
+The server communicates over stdio. Connect via any MCP client.
 
 ## Configuration
 
-- `FEED_HUB_DB`: path to SQLite DB file. Defaults to `feed-hub.db` in the working directory if not set.
-- `LOG_LEVEL`: zap log level (e.g. `debug`, `info`, `warn`, `error`). Example: `LOG_LEVEL=debug`.
-- `FEED_HUB_HTTP_TIMEOUT`: HTTP timeout duration for remote feed requests (default: `15s`).
-- `FEED_HUB_USER_AGENT`: custom User-Agent for feed requests (default: `FeedHub/0.1`).
-- `FEED_HUB_MAX_RESPONSE_BYTES`: max response body size in bytes before aborting parse (default: `10485760`).
-- `FEED_HUB_RETRY_MAX`: max retry attempts for transient failures (default: `3`).
-- `FEED_HUB_RETRY_BASE_DELAY`: base backoff delay (default: `500ms`).
-- `FEED_HUB_RETRY_MAX_DELAY`: max backoff delay cap (default: `5s`).
-- `FEED_HUB_GLOBAL_RPS`: global request-per-second limit across all feeds (default: `5`).
-- `FEED_HUB_GLOBAL_BURST`: global rate limiter burst (default: `5`).
-- `FEED_HUB_HOST_RPS`: per-host request-per-second limit (default: `2`).
-- `FEED_HUB_HOST_BURST`: per-host burst (default: `2`).
-- `FEED_HUB_HOST_LIMITER_TTL`: idle TTL before per-host limiter cache eviction (default: `30m`).
-- `FEED_HUB_MAX_HOST_LIMITERS`: hard cap for host limiter cache size (default: `1024`).
-
-Example using PowerShell to run with a custom DB and debug logging:
-
-```powershell
-$env:FEED_HUB_DB = 'C:\path\to\feed-hub.db'; $env:LOG_LEVEL = 'debug'; go run ./cmd/feed-hub-mcp
-```
+| Variable | Default | Description |
+| -------- | ------- | ----------- |
+| `FEED_HUB_DB` | `feed-hub.db` | SQLite database path |
+| `LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, `error` |
+| `FEED_HUB_HTTP_TIMEOUT` | `15s` | HTTP timeout for remote feed requests |
+| `FEED_HUB_USER_AGENT` | `FeedHub/0.1` | User-Agent header for feed requests |
+| `FEED_HUB_MAX_RESPONSE_BYTES` | `10485760` | Max response size (bytes) |
+| `FEED_HUB_RETRY_MAX` | `3` | Max retry attempts |
+| `FEED_HUB_RETRY_BASE_DELAY` | `500ms` | Base backoff delay |
+| `FEED_HUB_RETRY_MAX_DELAY` | `5s` | Max backoff delay |
+| `FEED_HUB_GLOBAL_RPS` | `5` | Global requests per second |
+| `FEED_HUB_GLOBAL_BURST` | `5` | Global rate limiter burst |
+| `FEED_HUB_HOST_RPS` | `2` | Per-host requests per second |
+| `FEED_HUB_HOST_BURST` | `2` | Per-host burst |
+| `FEED_HUB_HOST_LIMITER_TTL` | `30m` | Per-host limiter cache TTL |
+| `FEED_HUB_MAX_HOST_LIMITERS` | `1024` | Host limiter cache size cap |
 
 ## MCP Tools
 
-- `feed_add`: Add a new feed subscription
-- `feed_update`: Update an existing feed
-- `feed_delete`: Delete a feed
-- `feed_get`: Get a feed by id
-- `feed_list`: List feeds with pagination
-- `feed_fetch`: Fetch items (optional refresh), filter, deduplicate, paginate
+| Tool | Description |
+| ---- | ----------- |
+| `feed_add` | Add a new feed subscription |
+| `feed_update` | Update an existing feed |
+| `feed_delete` | Delete a feed |
+| `feed_get` | Get a feed by ID |
+| `feed_list` | List feeds with pagination |
+| `feed_fetch` | Fetch items with optional refresh, filter, dedup, pagination |
 
-### Example (pseudo)
+### feed_add
+
+Add a new feed source by URL.
 
 ```json
-{"tool":"feed_add","input":{"url":"https://example.com/rss"}}
+{"tool": "feed_add", "input": {"url": "https://example.com/rss"}}
 ```
+
+Response:
 
 ```json
-{"tool":"feed_fetch","input":{"id":"<feed-id>","refresh":true,"dedup":true,"page":1,"page_size":20}}
+{
+  "id": "abc123",
+  "title": "Example Blog",
+  "url": "https://example.com/rss",
+  "type": "rss",
+  "created_at": "2026-04-05T00:00:00Z"
+}
 ```
 
-## Notes
+### feed_list
 
-- Fetching is manual via `feed_fetch` (no scheduler yet).
-- Background scheduling and LLM-based summarization are not implemented yet.
-- Server shutdown is signal-aware (`SIGINT` / `SIGTERM`) for clean process termination.
+List all feeds with pagination.
 
-## Performance Notes
+```json
+{"tool": "feed_list", "input": {"page": 1, "page_size": 20}}
+```
 
-- `feed_fetch` now uses store-side pagination and keyword filtering when dedup and regex filters are not requested.
-- Regex filtering and deduplication still run at service layer and may require full in-memory processing for correctness.
+### feed_fetch
+
+Fetch items from a feed with optional filtering and deduplication.
+
+```json
+{
+  "tool": "feed_fetch",
+  "input": {
+    "id": "<feed-id>",
+    "refresh": true,
+    "keyword": "golang",
+    "regex": "^Go\\s",
+    "dedup": true,
+    "page": 1,
+    "page_size": 20
+  }
+}
+```
+
+Parameters:
+
+- `refresh` — Re-fetch from source (default: `false`)
+- `keyword` — Filter items containing this keyword
+- `regex` — Filter items matching this regex pattern
+- `dedup` — Enable deduplication (default: `false`)
+- `page` / `page_size` — Pagination controls
+
+## Supported Feed Formats
+
+- RSS 2.0
+- Atom 1.0
+- JSON Feed 1.1
+
+## Architecture Notes
+
+- **Fetching is manual** — No built-in scheduler; call `feed_fetch` to update
+- **Store-side optimization** — When `dedup` and `regex` are not requested, filtering and pagination run at the SQLite level for performance
+- **Deduplication & regex** — Processed at the service layer, may require full in-memory scan
+
+## Project Structure
+
+```
+cmd/feed-hub-mcp/    Entry point
+internal/
+  feed/              Feed models and metadata
+  store/             SQLite storage and queries
+  fetch/             HTTP fetching with retry/rate-limit
+  parse/             Feed parsing (gofeed)
+  mcp/               MCP tool handlers
+```
